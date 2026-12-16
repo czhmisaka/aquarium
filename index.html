@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>水下岩缝 · Three.js</title>
+<link rel="icon" href="data:,">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#010302; }
+  body { font-family: 'Helvetica Neue', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; color:#dff1ee; }
+  #gl { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  #hud { position:fixed; left:0; right:0; top:0; padding:18px 18px 30px; pointer-events:none;
+         background:linear-gradient(to bottom, rgba(2,8,6,.50), rgba(2,8,6,0)); }
+  #title { font-size:15px; letter-spacing:.16em; opacity:.92; text-shadow:0 2px 12px rgba(0,0,0,.7); }
+  #sub { font-size:11.5px; letter-spacing:.08em; opacity:.55; margin-top:4px; }
+  #bar { position:fixed; left:0; right:0; bottom:0; padding:14px 16px calc(14px + env(safe-area-inset-bottom));
+         display:flex; gap:10px; align-items:center; pointer-events:none;
+         background:linear-gradient(to top, rgba(2,8,6,.34), rgba(2,8,6,0)); }
+  #hint { flex:1; font-size:11.5px; letter-spacing:.06em; opacity:.72; }
+  button { pointer-events:auto; font:inherit; font-size:12px; letter-spacing:.08em; color:#dff1ee;
+           background:rgba(190,235,225,.12); border:1px solid rgba(190,235,225,.30); border-radius:999px;
+           padding:7px 15px; cursor:pointer; backdrop-filter:blur(6px); }
+  button:hover { background:rgba(190,235,225,.22); }
+  #fatal { position:fixed; inset:0; z-index:9; display:flex; flex-direction:column; justify-content:center; padding:28px;
+           background:#010302; overflow:auto; }
+  #fatal[hidden] { display:none; }
+  #fatal .t { font-size:16px; letter-spacing:.12em; margin-bottom:12px; }
+  #fatal .b { font-size:12.5px; line-height:1.75; opacity:.82; max-width:680px; }
+  #fatal pre { font-size:11px; line-height:1.6; opacity:.55; white-space:pre-wrap; word-break:break-all; margin:12px 0; max-width:680px; }
+  #fatal ol { font-size:12.5px; line-height:1.85; opacity:.82; margin:12px 0 0 20px; max-width:680px; }
+  #fatal code { background:rgba(190,235,225,.12); padding:1px 6px; border-radius:4px; font-size:12px; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud"><div id="title">水下岩缝 · OPEN WATER</div>
+<div id="sub">Three.js r170 · 阳光透射 / 叶片植被 / 真实鱼群 / HDR 后期</div></div>
+<div id="bar"><div id="hint">移动鼠标引鱼 · 点击投喂 · 点击沙底/G 翻沙 · 滚轮拉近 · 空格散开</div>
+<button id="feed">投喂</button><button id="churn">翻沙</button><button id="reset">散开</button></div>
+<div id="fatal" hidden>
+  <div class="t" id="fatalTitle"></div>
+  <div class="b" id="fatalMsg"></div>
+  <pre id="fatalDetail"></pre>
+  <ol id="fatalSteps"></ol>
+</div>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/jsm/" } }
+</script>
+<script type="module">
+// WebGPU 光追是默认路径（浏览器支持就用它），?webgl=1 / ?fallback=1 强制走旧的 WebGL 管线。
+// 注意：WebGPU 只在「安全上下文」里可用 —— http://127.0.0.1 或 localhost 可以，
+// 局域网 IP（http://aquarium.local:8898/）不是安全上下文，浏览器不给 navigator.gpu，会自动走 WebGL。
+const q = new URLSearchParams(location.search);
+const forceWebGL = q.has('webgl') || q.has('fallback');
+const wantRT = q.has('rt') || (!forceWebGL && !!navigator.gpu);
+
+// ---- when the tank cannot start, say why on the page instead of leaving it black ----
+const $ = (id) => document.getElementById(id);
+function fatal(title, msg, detail, steps) {
+  $('fatalTitle').textContent = title;
+  $('fatalMsg').textContent = msg;
+  $('fatalDetail').textContent = detail || '';
+  $('fatalDetail').hidden = !detail;
+  const ol = $('fatalSteps'); ol.textContent = '';
+  (steps || []).forEach((s) => { const li = document.createElement('li'); li.innerHTML = s; ol.appendChild(li); });
+  $('fatal').hidden = false;
+}
+const GL_STEPS = [
+  '完全退出浏览器（关掉所有窗口，含托盘里的后台进程）后重新打开。',
+  '地址栏输入 <code>chrome://settings/system</code>，打开「使用图形加速功能」，再点「重新启动」。',
+  '地址栏输入 <code>chrome://gpu</code> 看 WebGL 一行。若是 Disabled / Software only：打开 <code>chrome://flags/#enable-unsafe-swiftshader</code> 设为 Enabled，重启浏览器（软件渲染）。',
+  '远程桌面或虚拟机里没有显卡时，只能用上一步的软件渲染；更新显卡驱动也可能有帮助。'
+];
+function hasWebGL2() {
+  try { return !!document.createElement('canvas').getContext('webgl2'); } catch (e) { return false; }
+}
+$('gl').addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();   // let three.js restore it when the driver comes back
+  fatal('图形上下文丢失', '显卡驱动被重置，或显存不够。恢复后画面会自动回来；反复出现时刷新页面，或用 ?fallback=1&minw=1280&q=0.5 降低内部分辨率。', '', []);
+});
+$('gl').addEventListener('webglcontextrestored', () => { $('fatal').hidden = true; });
+
+if (!wantRT && !hasWebGL2()) {
+  fatal('无法创建 WebGL 上下文', '浏览器报告没有可用的 WebGL2：图形加速被关闭、显卡驱动被屏蔽，或图形进程异常。这不是页面代码的问题，按下面几步处理后刷新即可。', '', GL_STEPS);
+} else {
+  import(wantRT ? './src/rt/app.js' : './src/main.js').catch((err) => {
+    const m = String((err && err.message) || err);
+    if (/WebGL context/i.test(m)) fatal('无法创建 WebGL 上下文', '浏览器报告没有可用的 WebGL2：图形加速被关闭、显卡驱动被屏蔽，或图形进程异常。这不是页面代码的问题，按下面几步处理后刷新即可。', m, GL_STEPS);
+    else fatal('页面启动失败', '脚本加载或运行出错。如果刚改过源码，多半是某个模块语法有误；下面是原始错误。', m, []);
+  });
+}
+</script>
+</body>
+</html>
